@@ -3,6 +3,9 @@
 <head>
 <meta charset="utf-8">
 <title>Got It: SAT Math mistake coach</title>
+<meta name="description" content="A phone-friendly SAT Math practice coach. Photograph or type a question you missed, get a double-checked plain-language walkthrough, and practice fresh similar questions with spaced reviews at 2 and 7 days.">
+<meta property="og:title" content="Got It: SAT Math mistake coach">
+<meta property="og:description" content="A phone-friendly SAT Math practice coach. Photograph or type a question you missed, get a double-checked plain-language walkthrough, and practice fresh similar questions with spaced reviews at 2 and 7 days.">
 <meta name="claude:search" content="Got It is a phone-friendly SAT Math practice coach. A student photographs or types a question they missed, gets a double-checked plain-language walkthrough, then practices freshly written similar questions until the skill is mastered, with spaced reviews at 2 and 7 days. It looks like a graph-paper notebook with highlighter accents. Also known as an SAT mistake notebook, error log or adaptive tutor.">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -401,8 +404,42 @@ function getSample(){
   }
   return sampleP;
 }
+var PROXY_URL='/api/gemini';
+function blobToBase64(blob){
+  return new Promise(function(res,rej){
+    var fr=new FileReader();
+    fr.onload=function(){res(String(fr.result).split(',')[1]||'');};
+    fr.onerror=rej;fr.readAsDataURL(blob);
+  });
+}
+function parseJsonLoose(t){
+  t=String(t||'').trim();
+  var tries=[t];
+  var fence=t.match(/```(?:json)?\s*([\s\S]*?)```/);if(fence)tries.push(fence[1]);
+  var a=t.search(/[\[{]/),b=Math.max(t.lastIndexOf('}'),t.lastIndexOf(']'));
+  if(a>=0&&b>a)tries.push(t.slice(a,b+1));
+  for(var i=0;i<tries.length;i++){try{return JSON.parse(tries[i]);}catch(e){}}
+  throw {code:'invalid_json'};
+}
 async function aiJson(prompt,o){
   o=o||{};
+  if(PROXY_URL){
+    var body={prompt:prompt};
+    if(o.effort)body.effort=o.effort;
+    if(o.images&&o.images[0])body.image=await blobToBase64(o.images[0]);
+    var r;
+    try{r=await fetch(PROXY_URL,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body),signal:o.signal});}
+    catch(e){if(e&&e.name==='AbortError')throw {code:'cancelled'};throw {code:'network'};}
+    var d=null;try{d=await r.json();}catch(e){}
+    if(r.status===429)throw {code:'rate_limited'};
+    if(!r.ok){
+      var errCode=d&&d.error;
+      if(errCode==='missing_api_key'||errCode==='api_key_invalid'||errCode==='image_rejected'||errCode==='image_too_large'||errCode==='bad_prompt'||errCode==='empty_or_blocked')throw {code:errCode};
+      throw {code:'upstream_error'};
+    }
+    if(!d||!d.text)throw {code:'empty_completion'};
+    return parseJsonLoose(d.text);
+  }
   var s=await getSample();
   if(!s)throw {code:'unavailable'};
   var opts={cache:false};
@@ -414,18 +451,24 @@ async function aiJson(prompt,o){
 function errText(e){
   var c=e&&e.code;
   var map={
-    unavailable:'Claude isn’t available in this view. Open the app from your Claude account to use it.',
-    not_granted:'The app needs your OK to use Claude. Tap try again and allow it.',
-    sampling_disabled:'Claude isn’t available for this account.',
+    unavailable:'The AI helper isn’t available in this view. Try again in a moment.',
+    network:'Can’t reach the server. Check your connection and try again.',
+    missing_api_key:'No API key is configured on the server. Add GEMINI_API_KEY in Settings > Secrets and try again.',
+    api_key_invalid:'The server’s API key wasn’t accepted. Check GEMINI_API_KEY in Settings > Secrets.',
+    not_granted:'The app needs permission to use the AI service. Tap try again.',
+    sampling_disabled:'The AI service isn’t available right now.',
     rate_limited:'You’ve hit a usage limit. Wait a little, then try again.',
-    invalid_json:'Claude’s reply wasn’t usable. Try again.',
-    empty_completion:'Claude’s reply was empty. Try again.',
+    invalid_json:'The AI reply wasn’t usable. Try again.',
+    empty_completion:'The AI reply was empty. Try again.',
+    empty_or_blocked:'The AI reply was empty or blocked. Try again.',
     unverified:'We couldn’t write questions whose answers we trust. Try again.',
     image_rejected:'That image couldn’t be used. Try a clearer JPEG or PNG.',
+    image_too_large:'That photo is too large. Try cropping or using a smaller screenshot.',
     images_unavailable:'Photo reading isn’t available here. Type the question in instead.',
+    bad_prompt:'That question couldn’t be sent. Check the text and try again.',
     prompt_too_large:'That question is too long. Shorten the text and try again.',
     session_expired:'Your session expired. Sign in again, then retry.',
-    refused:'Claude couldn’t help with that input. Check the text and try again.'
+    refused:'Couldn’t help with that input. Check the text and try again.'
   };
   return map[c]||'Something went wrong. Try again.';
 }
@@ -681,7 +724,7 @@ function viewOnboard(editing){
       store.profile={target:target,date:date};save();
       go(editing?'progress':'home');
     }},editing?'Save':'Start'),
-    h('p',{class:'muted small'},'Everything you save stays on this device. Photos are sent to Claude only to read the question, and only a small thumbnail is kept.'));
+    h('p',{class:'muted small'},'Everything you save stays on this device. Photos are sent to an AI service only to read the question, and only a small thumbnail is kept.'));
 }
 
 function viewHome(){
@@ -737,7 +780,7 @@ function viewCapture(){
       h('h2',null,'Is this the right photo?'),
       cap.preview?h('img',{class:'thumbimg',src:cap.preview,alt:'Your uploaded question'}):null,
       cap.error?h('div',{class:'note warn',role:'alert'},cap.error):null,
-      h('p',{class:'muted small'},'Claude will read the question from this image so you can check it before solving.'),
+      h('p',{class:'muted small'},'An AI model will read the question from this image so you can check it before solving.'),
       h('div',{class:'row'},
         h('button',{class:'btn primary',type:'button',onclick:readQuestion},cap.error?'Try again':'Read the question'),
         h('button',{class:'btn ghost',type:'button',onclick:function(){document.getElementById('file').click();}},'Choose a different photo')));

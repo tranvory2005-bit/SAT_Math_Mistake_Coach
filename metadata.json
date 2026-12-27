@@ -1,0 +1,8 @@
+{
+  "name": "Got It: SAT Math mistake coach",
+  "description": "A phone-friendly SAT Math practice coach. Photograph or type a question you missed, get a double-checked plain-language walkthrough, and practice fresh similar questions with spaced reviews at 2 and 7 days.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
