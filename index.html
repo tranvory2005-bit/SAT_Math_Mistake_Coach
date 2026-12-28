@@ -422,24 +422,41 @@ function parseJsonLoose(t){
   for(var i=0;i<tries.length;i++){try{return JSON.parse(tries[i]);}catch(e){}}
   throw {code:'invalid_json'};
 }
+function sleep(ms,signal){
+  return new Promise(function(res,rej){
+    if(signal&&signal.aborted){rej({code:'cancelled'});return;}
+    var t=setTimeout(function(){if(signal)signal.removeEventListener('abort',onAb);res();},ms);
+    function onAb(){clearTimeout(t);rej({code:'cancelled'});}
+    if(signal)signal.addEventListener('abort',onAb,{once:true});
+  });
+}
 async function aiJson(prompt,o){
   o=o||{};
   if(PROXY_URL){
     var body={prompt:prompt};
     if(o.effort)body.effort=o.effort;
     if(o.images&&o.images[0])body.image=await blobToBase64(o.images[0]);
-    var r;
-    try{r=await fetch(PROXY_URL,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body),signal:o.signal});}
-    catch(e){if(e&&e.name==='AbortError')throw {code:'cancelled'};throw {code:'network'};}
-    var d=null;try{d=await r.json();}catch(e){}
-    if(r.status===429)throw {code:'rate_limited'};
-    if(!r.ok){
-      var errCode=d&&d.error;
-      if(errCode==='missing_api_key'||errCode==='api_key_invalid'||errCode==='image_rejected'||errCode==='image_too_large'||errCode==='bad_prompt'||errCode==='empty_or_blocked')throw {code:errCode};
-      throw {code:'upstream_error'};
+    var maxTries=3;
+    for(var attempt=0;attempt<maxTries;attempt++){
+      var r;
+      try{r=await fetch(PROXY_URL,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body),signal:o.signal});}
+      catch(e){if(e&&e.name==='AbortError')throw {code:'cancelled'};throw {code:'network'};}
+      var d=null;try{d=await r.json();}catch(e){}
+      var retryable=(r.status===429||r.status===502||r.status===503||r.status===504||(d&&d.status===503));
+      if(retryable&&attempt<maxTries-1){
+        await sleep((r.status===429?1800:1000)*(attempt+1)+Math.round(Math.random()*400),o.signal);
+        continue;
+      }
+      if(r.status===429)throw {code:'rate_limited'};
+      if(!r.ok){
+        var errCode=d&&d.error;
+        if(errCode==='missing_api_key'||errCode==='api_key_invalid'||errCode==='image_rejected'||errCode==='image_too_large'||errCode==='bad_prompt'||errCode==='empty_or_blocked')throw {code:errCode};
+        if(d&&d.status===503)throw {code:'overloaded'};
+        throw {code:'upstream_error',detail:d&&d.detail?String(d.detail):''};
+      }
+      if(!d||!d.text)throw {code:'empty_completion'};
+      return parseJsonLoose(d.text);
     }
-    if(!d||!d.text)throw {code:'empty_completion'};
-    return parseJsonLoose(d.text);
   }
   var s=await getSample();
   if(!s)throw {code:'unavailable'};
@@ -458,7 +475,8 @@ function errText(e){
     api_key_invalid:'The server’s API key wasn’t accepted. Check GEMINI_API_KEY in Settings > Secrets.',
     not_granted:'The app needs permission to use the AI service. Tap try again.',
     sampling_disabled:'The AI service isn’t available right now.',
-    rate_limited:'You’ve hit a usage limit. Wait a little, then try again.',
+    rate_limited:'The AI service hit a short rate limit. Wait a few seconds, then tap try again.',
+    overloaded:'Google’s AI model is busy right now (temporary high demand). Wait a moment and tap try again.',
     invalid_json:'The AI reply wasn’t usable. Try again.',
     empty_completion:'The AI reply was empty. Try again.',
     empty_or_blocked:'The AI reply was empty or blocked. Try again.',
@@ -471,7 +489,9 @@ function errText(e){
     session_expired:'Your session expired. Sign in again, then retry.',
     refused:'Couldn’t help with that input. Check the text and try again.'
   };
-  return map[c]||'Something went wrong. Try again.';
+  if(map[c])return map[c];
+  if(e&&e.detail)return 'AI error: '+e.detail;
+  return 'Something went wrong. Try again.';
 }
 
 function qBlock(q){
@@ -491,7 +511,7 @@ function promptExtract(){
   '- "choices": array of {"label":"A","text":string} for multiple choice, or [] for student-produced response.\n'+
   '- "figure": plain-text description of any graph, diagram, or table values needed to solve it, or null.\n'+
   '- "studentAnswer": the letter the student circled or marked for that question, or null.\n'+
-  '- "key": only if the image clearly prints/marks an official correct answer, otherwise null.\n'+
+  '- "key": null unless the image visibly prints a separate official answer key label (like "Answer: C" or "Correct: C"). NEVER copy the student’s circled choice into "key".\n'+
   '- "markedWrong": true if the student put an X, cross, star, or wrong mark next to this question, otherwise false.\n'+
   'Only set readable to false if there are NO readable math questions in the image.\n'+
   'Reply with only JSON: {"readable":true,"questions":[{"number":string|null,"question":string,"choices":[{"label":"A","text":string}],"figure":string|null,"studentAnswer":string|null,"key":string|null,"markedWrong":boolean}],"note":string|null}';

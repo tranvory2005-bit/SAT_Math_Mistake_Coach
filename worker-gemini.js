@@ -38,7 +38,7 @@ export default {
     }
     parts.push({ text: prompt });
 
-    const model = env.MODEL || "gemini-2.5-flash";
+    const model = env.MODEL || "gemini-3.5-flash-lite";
     const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`;
 
     const r = await fetch(url, {
@@ -60,7 +60,14 @@ export default {
     });
 
     if (r.status === 429) return json({ error: "rate_limited" }, 429);
-    if (!r.ok) return json({ error: "upstream" }, 502);
+    if (!r.ok) {
+      let detail = "";
+      try {
+        const errBody = await r.json();
+        detail = String((errBody && errBody.error && errBody.error.message) || "").slice(0, 300);
+      } catch {}
+      return json({ error: "upstream", status: r.status, detail }, 502);
+    }
 
     const data = await r.json();
     const cand = data.candidates && data.candidates[0];
