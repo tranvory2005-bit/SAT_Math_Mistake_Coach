@@ -401,9 +401,11 @@ function getSample(){
   }
   return sampleP;
 }
-/* Set PROXY_URL to your own server address (see worker.js) so anyone can use the app without a Claude account.
-   Leave it empty when the page runs inside Claude: it then uses the viewer's own Claude connection. */
-var PROXY_URL='https://sat-math-coach.tranvory2005.workers.dev';
+/* Automatically uses the built-in /api/gemini server in AI Studio/localhost,
+   and your Cloudflare Worker when hosted on GitHub Pages. */
+var PROXY_URL=(location.hostname.slice(-8)==='.run.app'||location.hostname==='localhost'||location.hostname==='127.0.0.1')
+  ?'/api/gemini'
+  :'https://sat-math-coach.tranvory2005.workers.dev';
 function blobToBase64(blob){
   return new Promise(function(res,rej){
     var fr=new FileReader();
@@ -424,14 +426,20 @@ async function aiJson(prompt,o){
   o=o||{};
   if(PROXY_URL){
     var body={prompt:prompt};
+    if(o.effort)body.effort=o.effort;
     if(o.images&&o.images[0])body.image=await blobToBase64(o.images[0]);
     var r;
     try{r=await fetch(PROXY_URL,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body),signal:o.signal});}
     catch(e){if(e&&e.name==='AbortError')throw {code:'cancelled'};throw {code:'network'};}
+    var d=null;try{d=await r.json();}catch(e){}
     if(r.status===429)throw {code:'rate_limited'};
-    if(!r.ok)throw {code:'upstream_error'};
-    var d;try{d=await r.json();}catch(e){throw {code:'invalid_json'};}
-    return parseJsonLoose(d&&d.text);
+    if(!r.ok){
+      var errCode=d&&d.error;
+      if(errCode==='missing_api_key'||errCode==='api_key_invalid'||errCode==='image_rejected'||errCode==='image_too_large'||errCode==='bad_prompt'||errCode==='empty_or_blocked')throw {code:errCode};
+      throw {code:'upstream_error'};
+    }
+    if(!d||!d.text)throw {code:'empty_completion'};
+    return parseJsonLoose(d.text);
   }
   var s=await getSample();
   if(!s)throw {code:'unavailable'};
@@ -444,19 +452,24 @@ async function aiJson(prompt,o){
 function errText(e){
   var c=e&&e.code;
   var map={
-    unavailable:'The AI helper isn’t available in this view. Open the app from your Claude account, or set up its server address.',
+    unavailable:'The AI helper isn’t available in this view. Try again in a moment.',
     network:'Can’t reach the server. Check your connection and try again.',
-    not_granted:'The app needs your OK to use Claude. Tap try again and allow it.',
-    sampling_disabled:'Claude isn’t available for this account.',
+    missing_api_key:'No API key is configured on the server. Add GEMINI_API_KEY in Settings > Secrets and try again.',
+    api_key_invalid:'The server’s API key wasn’t accepted. Check GEMINI_API_KEY in Settings > Secrets.',
+    not_granted:'The app needs permission to use the AI service. Tap try again.',
+    sampling_disabled:'The AI service isn’t available right now.',
     rate_limited:'You’ve hit a usage limit. Wait a little, then try again.',
-    invalid_json:'Claude’s reply wasn’t usable. Try again.',
-    empty_completion:'Claude’s reply was empty. Try again.',
+    invalid_json:'The AI reply wasn’t usable. Try again.',
+    empty_completion:'The AI reply was empty. Try again.',
+    empty_or_blocked:'The AI reply was empty or blocked. Try again.',
     unverified:'We couldn’t write questions whose answers we trust. Try again.',
     image_rejected:'That image couldn’t be used. Try a clearer JPEG or PNG.',
+    image_too_large:'That photo is too large. Try cropping or using a smaller screenshot.',
     images_unavailable:'Photo reading isn’t available here. Type the question in instead.',
+    bad_prompt:'That question couldn’t be sent. Check the text and try again.',
     prompt_too_large:'That question is too long. Shorten the text and try again.',
     session_expired:'Your session expired. Sign in again, then retry.',
-    refused:'Claude couldn’t help with that input. Check the text and try again.'
+    refused:'Couldn’t help with that input. Check the text and try again.'
   };
   return map[c]||'Something went wrong. Try again.';
 }
@@ -469,13 +482,19 @@ function qBlock(q){
   return s;
 }
 function promptExtract(){
-  return 'This image is a photo or screenshot of one question from the digital SAT Math section. It may include a student’s markings.\n'+
-  'Transcribe it faithfully. '+MATH_STYLE+'\n'+
-  'If the question has answer choices, list them with their letters. If it is a student-produced response with no choices, return an empty choices array.\n'+
-  'If there is a graph, diagram, or table, describe everything needed to solve it (values, labels, axes, points, lengths) in "figure", in plain words and text.\n'+
-  'If the student circled or marked an answer, put its letter in studentAnswer, otherwise null. Put a value in "key" only if the image clearly marks a correct answer, otherwise null.\n'+
-  'If the image is not a math question or is unreadable, set readable to false and explain in note.\n'+
-  'Reply with only JSON: {"readable":true,"question":string,"choices":[{"label":"A","text":string}],"figure":string|null,"studentAnswer":string|null,"key":string|null,"note":string|null}';
+  return 'This image is a photo or screenshot of a digital SAT Math page. It may contain ONE question OR MULTIPLE questions, and may include a curved book page, shadows, "Mark for Review" headers, and handwritten markings or scratch work.\n'+
+  'Ignore "Mark for Review", "Calculator", "Reference", "More", and handwritten scratch calculations. Read every printed math question clearly visible in the image (in top-to-bottom order).\n'+
+  MATH_STYLE+'\n'+
+  'For each question:\n'+
+  '- "number": printed question number as a string (e.g. "22"), or null if none.\n'+
+  '- "question": faithful transcription of the question text.\n'+
+  '- "choices": array of {"label":"A","text":string} for multiple choice, or [] for student-produced response.\n'+
+  '- "figure": plain-text description of any graph, diagram, or table values needed to solve it, or null.\n'+
+  '- "studentAnswer": the letter the student circled or marked for that question, or null.\n'+
+  '- "key": only if the image clearly prints/marks an official correct answer, otherwise null.\n'+
+  '- "markedWrong": true if the student put an X, cross, star, or wrong mark next to this question, otherwise false.\n'+
+  'Only set readable to false if there are NO readable math questions in the image.\n'+
+  'Reply with only JSON: {"readable":true,"questions":[{"number":string|null,"question":string,"choices":[{"label":"A","text":string}],"figure":string|null,"studentAnswer":string|null,"key":string|null,"markedWrong":boolean}],"note":string|null}';
 }
 function promptSolve(q,known){
   return 'You are an expert, patient SAT Math tutor (digital SAT). A student missed the question below.\n\n'+qBlock(q)+'\n\n'+
@@ -533,7 +552,7 @@ function promptBatchVerify(items){
 async function solveQuestion(q,signal,stage){
   var key=q.key?normAnswer(q.key,q.choices.length>0):null;
   stage(1);
-  var pair=await Promise.all([aiJson(promptSolve(q,key),{signal:signal}),aiJson(promptVerify(q),{signal:signal})]);
+  var pair=await Promise.all([aiJson(promptSolve(q,key),{signal:signal,effort:'low'}),aiJson(promptVerify(q),{signal:signal,effort:'low'})]);
   var A=pair[0],B=pair[1];
   if(!A||!Array.isArray(A.steps)||!A.steps.length)throw {code:'invalid_json'};
   var hasC=q.choices.length>0;
@@ -543,12 +562,12 @@ async function solveQuestion(q,signal,stage){
     if(key){conf='conflict';}
     else{
       stage(2);
-      var C=await aiJson(promptAdjudicate(q,aAns,bAns,stepsText(A.steps)),{signal:signal,effort:'high'});
+      var C=await aiJson(promptAdjudicate(q,aAns,bAns,stepsText(A.steps)),{signal:signal,effort:'medium'});
       var cAns=normAnswer(C&&C.answer,hasC);
       if(equalAns(cAns,aAns)){conf='resolved';}
       else if(equalAns(cAns,bAns)){
         conf='resolved';finalAns=bAns;
-        A=await aiJson(promptSolve(q,bAns),{signal:signal});
+        A=await aiJson(promptSolve(q,bAns),{signal:signal,effort:'low'});
         if(!A||!Array.isArray(A.steps)||!A.steps.length)throw {code:'invalid_json'};
       }else{conf='unsure';}
     }
@@ -575,11 +594,11 @@ function cleanQ(it){
   return {id:uid(),type:type,difficulty:clamp(it.difficulty,1,3),question:clean(it.question),choices:choices,answer:answer,steps:steps};
 }
 async function makeQuestions(skillId,diffs,signal){
-  var items=await aiJson(promptGen(skillId,diffs),{signal:signal});
+  var items=await aiJson(promptGen(skillId,diffs),{signal:signal,effort:'low'});
   var list=Array.isArray(items)?items:((items&&items.questions)||[]);
   var arr=list.map(cleanQ).filter(Boolean);
   if(arr.length<2)throw {code:'unverified'};
-  var ver=await aiJson(promptBatchVerify(arr),{signal:signal});
+  var ver=await aiJson(promptBatchVerify(arr),{signal:signal,effort:'low'});
   var vl=Array.isArray(ver)?ver:((ver&&ver.answers)||[]);
   var good=arr.filter(function(q,i){
     var v=null;for(var j=0;j<vl.length;j++){if(Number(vl[j]&&vl[j].id)===i+1){v=vl[j];break;}}
@@ -596,7 +615,7 @@ var cap=newCap();
 var curId=null;
 var prac=null;
 function newCap(){
-  return {status:'idle',preview:null,blob:null,thumb:null,stage:0,error:null,
+  return {status:'idle',preview:null,blob:null,thumb:null,stage:0,error:null,found:[],
     q:{question:'',figure:'',choices:[{label:'A',text:''},{label:'B',text:''},{label:'C',text:''},{label:'D',text:''}],noChoices:false,myAnswer:'',key:''}};
 }
 function go(view,extra){
@@ -774,6 +793,24 @@ function viewCapture(){
         h('button',{class:'btn ghost',type:'button',onclick:function(){document.getElementById('file').click();}},'Choose a different photo')));
   }
   if(s==='reading')return h('div',{class:'wrap'},loader('Reading the question',null,0,function(){cap.status='preview';go('capture');}));
+  if(s==='pick'){
+    return h('div',{class:'wrap'},
+      backBtn('Photo',function(){cap.status='preview';render();}),
+      h('h2',null,'Which question do you want help with?'),
+      h('p',{class:'sub'},'We found '+cap.found.length+' questions on this page. Pick one to check and solve.'),
+      cap.preview?h('img',{class:'thumbimg',src:cap.preview,alt:'Your uploaded page'}):null,
+      h('div',{class:'stack'},cap.found.map(function(it,idx){
+        var label=it.number?'Question '+it.number:'Question '+(idx+1);
+        return h('button',{type:'button',class:'nbcard',onclick:function(){applyExtracted(it);render();window.scrollTo(0,0);}},
+          h('div',{class:'stack',style:'gap:6px;flex:1;min-width:0'},
+            h('div',{class:'row',style:'gap:8px'},
+              h('strong',null,label),
+              it.markedWrong?h('span',{class:'pill flagged'},'Marked X'):null,
+              it.studentAnswer?h('span',{class:'pill'},'Circled '+String(it.studentAnswer).toUpperCase()):null),
+            h('div',{class:'t'},clean(it.question))));
+      })),
+      h('button',{class:'btn ghost',type:'button',onclick:function(){cap.q={question:'',figure:'',choices:[{label:'A',text:''},{label:'B',text:''},{label:'C',text:''},{label:'D',text:''}],noChoices:false,myAnswer:'',key:''};cap.status='confirm';render();}},'Type it instead'));
+  }
   if(s==='solving'){
     return h('div',{class:'wrap'},loader('Working it out',['Reading your question','Solving it two separate ways','Settling a disagreement between the solves'].slice(0,cap.stage>=2?3:2),cap.stage>=2?2:1,function(){cap.status='confirm';go('capture');}),
       h('p',{class:'muted small'},'Two independent solves are compared before you see an answer. This can take up to a minute.'));
@@ -1051,26 +1088,39 @@ async function pickFile(file){
   }
   render();
 }
+function applyExtracted(it){
+  var q=cap.q;
+  q.question=clean(it.question);q.figure=it.figure?clean(it.figure):'';
+  var ch=Array.isArray(it.choices)?it.choices:[];
+  q.noChoices=ch.length===0;
+  ['A','B','C','D'].forEach(function(L,i){
+    var f=null;for(var j=0;j<ch.length;j++){if(String(ch[j].label).toUpperCase()===L){f=ch[j];break;}}
+    q.choices[i].text=f?clean(f.text):'';
+  });
+  q.myAnswer=it.studentAnswer?normAnswer(it.studentAnswer,!q.noChoices):'';
+  q.key=it.key?normAnswer(it.key,!q.noChoices):'';
+  cap.status='confirm';
+}
 async function readQuestion(){
   var ctl=newCtl(),nav=ui.nav;
-  cap.status='reading';cap.error=null;render();
+  cap.status='reading';cap.error=null;cap.found=[];render();
   try{
-    var r=await aiJson(promptExtract(),{images:[cap.blob],signal:ctl.signal});
+    var r=await aiJson(promptExtract(),{images:[cap.blob],signal:ctl.signal,effort:'low'});
     if(nav!==ui.nav)return;
-    if(!r||r.readable===false||!r.question){
+    var items=[];
+    if(Array.isArray(r))items=r;
+    else if(r&&Array.isArray(r.questions))items=r.questions;
+    else if(r&&r.question)items=[r];
+    items=items.filter(function(it){return it&&typeof it.question==='string'&&it.question.trim();});
+    if((r&&r.readable===false)||!items.length){
       cap.status='preview';cap.error=(r&&r.note)||'That doesn’t look like a readable math question. Try a closer, sharper photo.';render();return;
     }
-    var q=cap.q;
-    q.question=clean(r.question);q.figure=r.figure?clean(r.figure):'';
-    var ch=Array.isArray(r.choices)?r.choices:[];
-    q.noChoices=ch.length===0;
-    ['A','B','C','D'].forEach(function(L,i){
-      var f=null;for(var j=0;j<ch.length;j++){if(String(ch[j].label).toUpperCase()===L){f=ch[j];break;}}
-      q.choices[i].text=f?clean(f.text):'';
-    });
-    q.myAnswer=r.studentAnswer?normAnswer(r.studentAnswer,!q.noChoices):'';
-    q.key=r.key?normAnswer(r.key,!q.noChoices):'';
-    cap.status='confirm';
+    if(items.length===1){
+      applyExtracted(items[0]);
+    }else{
+      cap.found=items;
+      cap.status='pick';
+    }
   }catch(e){
     if(nav!==ui.nav||(e&&e.code==='cancelled'))return;
     cap.status='preview';cap.error=errText(e);
@@ -1106,7 +1156,7 @@ async function explainMore(m){
   var ctl=newCtl(),nav=ui.nav;
   ui.busyMore=true;ui.moreErr=null;render();
   try{
-    var r=await aiJson(promptMore(m,level),{signal:ctl.signal});
+    var r=await aiJson(promptMore(m,level),{signal:ctl.signal,effort:'low'});
     if(!r||!Array.isArray(r.steps)||!r.steps.length)throw {code:'invalid_json'};
     m.explains.push({level:level,approach:APPROACH[level-1].name,title:clean(r.title||''),
       steps:r.steps.slice(0,7).map(function(s){return {title:clean(s.title||''),text:clean(s.text||'')};}),

@@ -102,15 +102,15 @@ app.post("/api/gemini", async (req, res) => {
   }
   input.push({ type: "text", text: prompt });
 
+  const ALLOWED_EFFORTS = new Set(["minimal", "low", "medium", "high"]);
+  const thinkingLevel = ALLOWED_EFFORTS.has(body.effort) ? body.effort : "low";
   const request = {
     model: "gemini-helium",
     input,
     response_format: { type: "text", mime_type: "application/json" },
+    generation_config: { thinking_level: thinkingLevel },
     store: false,
   };
-  if (body.effort === "high") {
-    request.generation_config = { thinking_level: "high" };
-  }
 
   try {
     const interaction = await ai.interactions.create(request);
