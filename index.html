@@ -187,6 +187,8 @@ input[type=range]{width:100%;accent-color:var(--ink)}
 .result.ok{background:var(--green-soft);border:1.5px solid var(--green);color:var(--green)}
 .result.no{background:var(--red-soft);border:1.5px solid var(--red);color:var(--red)}
 .big-done{display:flex;flex-direction:column;gap:14px;align-items:flex-start}
+.qtimer{font-variant-numeric:tabular-nums;font-weight:600;color:var(--ink-soft);display:inline-flex;align-items:center;gap:5px;font-size:.9rem}
+.qtimer.done{color:var(--ink)}
 </style>
 </head>
 <body>
@@ -349,7 +351,8 @@ var ICONS={
   book:['M5 4.5h11a3 3 0 0 1 3 3V20H8a3 3 0 0 1-3-3z','M5 17a3 3 0 0 1 3-3h11'],
   chart:['M5 20v-9','M12 20V4','M19 20v-6'],
   check:['M5 12.5l4.5 4.5L19 7.5'],
-  back:['M15 5l-7 7 7 7']
+  back:['M15 5l-7 7 7 7'],
+  clock:['M12 3a9 9 0 1 0 0 18 9 9 0 1 0 0-18z','M12 7v5l3 2']
 };
 function icon(name,size){
   var s=size||22;var svg=document.createElementNS(NS,'svg');
@@ -638,8 +641,36 @@ function newCap(){
   return {status:'idle',preview:null,blob:null,thumb:null,stage:0,error:null,found:[],
     q:{question:'',figure:'',choices:[{label:'A',text:''},{label:'B',text:''},{label:'C',text:''},{label:'D',text:''}],noChoices:false,myAnswer:'',key:''}};
 }
+var pracTimer=null;
+function fmtTime(sec){
+  sec=Math.max(0,Math.floor(sec||0));
+  var m=Math.floor(sec/60),s=sec%60;
+  return m+':'+pad(s);
+}
+function curElapsedSec(P){
+  if(!P)return 0;
+  var ms=(P.elapsedMs||0)+(P.runStart?(Date.now()-P.runStart):0);
+  return Math.max(0,Math.floor(ms/1000));
+}
+function tickQTimer(){
+  var el=document.getElementById('prac-timer');
+  if(!el||!prac||prac.revealed||prac.done||!prac.cur)return;
+  el.textContent=fmtTime(curElapsedSec(prac));
+}
+function startQTimer(){
+  stopQTimer();
+  if(!prac||prac.revealed||prac.done||!prac.cur)return;
+  if(!document.hidden&&!prac.runStart)prac.runStart=Date.now();
+  pracTimer=setInterval(tickQTimer,250);
+  tickQTimer();
+}
+function stopQTimer(){
+  if(pracTimer){clearInterval(pracTimer);pracTimer=null;}
+  if(prac&&prac.runStart){prac.elapsedMs=(prac.elapsedMs||0)+(Date.now()-prac.runStart);prac.runStart=null;}
+}
 function go(view,extra){
   ui.nav++;
+  if(view!=='practice')stopQTimer();
   if(ui.ctl){try{ui.ctl.abort();}catch(e){}ui.ctl=null;}
   ui.view=view;ui.editing=false;ui.confirmDel=false;ui.confirmReset=false;ui.busyMore=false;ui.moreErr=null;
   if(extra)for(var k in extra)ui[k]=extra[k];
@@ -1042,14 +1073,17 @@ function viewPractice(){
   if(P.revealed){
     var steps=h('ol',{class:'steps'},q.steps.map(function(s,j){return h('li',{class:'step'},h('span',{class:'n'},String(j+1)),h('p',null,fmt(s)));}));
     after=h('div',{class:'stack'},
-      h('div',{class:'result '+(P.ok?'ok':'no')},P.ok?'Correct.':'Not quite. The answer is '+q.answer+'.'),
+      h('div',{class:'result '+(P.ok?'ok':'no')},(P.ok?'Correct.':'Not quite. The answer is '+q.answer+'.')+' Solved in '+fmtTime(P.elapsedSec)+'.'),
       !P.ok&&sk.stage==='practicing'&&P.mode==='practice'?h('p',{class:'muted small'},'Your streak went back to 0. Read the steps, then try the next one.'):null,
       P.ok?h('details',null,h('summary',null,'See the steps'),steps):h('div',{class:'stack'},h('h3',null,'How to solve it'),steps),
       h('button',{class:'btn primary',type:'button',onclick:nextQ},P.pendingDone||(P.mode==='preview'&&P.answered>=3)?'Finish':'Next question'));
   }
+  var timerVal=fmtTime(P.revealed?P.elapsedSec:curElapsedSec(P));
   return h('div',{class:'wrap'},head,banner,
     h('div',{class:'card'},
-      h('div',{class:'row between'},h('span',{class:'muted small'},['','Easy','Medium','Hard'][q.difficulty]||'Medium')),
+      h('div',{class:'row between'},
+        h('span',{class:'muted small'},['','Easy','Medium','Hard'][q.difficulty]||'Medium'),
+        h('span',{class:'qtimer'+(P.revealed?' done':''),'aria-label':'Time spent on this question'},icon('clock',15),h('span',{id:'prac-timer'},timerVal))),
       h('div',{class:'qtext',style:'margin-top:6px'},fmt(q.question)),body),
     !P.revealed?(checkBtn=h('button',{class:'btn primary',type:'button',disabled:q.type==='mc'?!P.picked:!P.grid.trim(),onclick:submitAnswer},'Check answer')):null,
     after);
@@ -1061,9 +1095,16 @@ function doneBlock(){
   else if(d==='advanced'){title=sk.stage==='mastered'?'Mastered.':'Review passed.';text=sk.stage==='mastered'?'You’ve held this skill for a week. It moves to your mastered list.':'Next check is in 7 days.';}
   else if(d==='slipped'){title='That one slipped.';text='The streak resets and this skill goes back to practice. That’s normal, and it’s the point of spacing reviews out.';actions.push(h('button',{class:'btn primary',type:'button',onclick:function(){startPractice(P.skillId);}},'Practice again'));}
   else{title='Nice work.';text='That was an early look, so your mastery track didn’t change.';}
-  return h('div',{class:'big-done'},h('h1',null,title),h('p',{class:'sub'},text),h('div',{class:'row'},actions,
-    h('button',{class:'btn '+(actions.length?'ghost':'primary'),type:'button',onclick:function(){go('home');}},'Back home'),
-    h('button',{class:'btn ghost',type:'button',onclick:function(){go('notebook');}},'Notebook')));
+  var avg=null;
+  if(P.times&&P.times.length){
+    var sum=0;P.times.forEach(function(t){sum+=t;});
+    avg=Math.round(sum/P.times.length);
+  }
+  return h('div',{class:'big-done'},h('h1',null,title),h('p',{class:'sub'},text),
+    avg!=null?h('p',{class:'muted small'},'Average time per question: '+fmtTime(avg)+' ('+P.times.length+(P.times.length===1?' question':' questions')+')'):null,
+    h('div',{class:'row'},actions,
+      h('button',{class:'btn '+(actions.length?'ghost':'primary'),type:'button',onclick:function(){go('home');}},'Back home'),
+      h('button',{class:'btn ghost',type:'button',onclick:function(){go('notebook');}},'Notebook')));
 }
 
 /* ------------------------------------------------------------------ nav + render */
@@ -1215,14 +1256,15 @@ function startPractice(skillId){
   var sk=getSk(skillId),mode='practice';
   if(sk.stage==='review2'||sk.stage==='review7')mode=isDue(sk)?'review':'preview';
   else if(sk.stage==='mastered')mode='preview';
-  prac={skillId:skillId,mode:mode,cur:null,picked:null,grid:'',revealed:false,ok:null,answered:0,correctN:0,loading:false,error:null,done:null,pendingDone:null};
+  prac={skillId:skillId,mode:mode,cur:null,picked:null,grid:'',revealed:false,ok:null,answered:0,correctN:0,loading:false,error:null,done:null,pendingDone:null,elapsedMs:0,runStart:null,elapsedSec:0,times:[]};
   go('practice');
   loadNext();
 }
 async function loadNext(){
   var P=prac,sk=getSk(P.skillId);
-  P.picked=null;P.grid='';P.revealed=false;P.ok=null;P.error=null;
-  if(sk.bank&&sk.bank.length){P.cur=sk.bank.shift();save();render();return;}
+  stopQTimer();
+  P.picked=null;P.grid='';P.revealed=false;P.ok=null;P.error=null;P.elapsedMs=0;P.runStart=null;P.elapsedSec=0;
+  if(sk.bank&&sk.bank.length){P.cur=sk.bank.shift();save();render();startQTimer();return;}
   P.cur=null;P.loading=true;render();
   var ctl=newCtl(),nav=ui.nav;
   try{
@@ -1232,6 +1274,9 @@ async function loadNext(){
     P.cur=sk.bank.shift();save();
     if(nav!==ui.nav)return;
     P.loading=false;
+    render();
+    startQTimer();
+    return;
   }catch(e){
     if(nav!==ui.nav||(e&&e.code==='cancelled'))return;
     P.loading=false;P.error=errText(e);
@@ -1243,8 +1288,12 @@ function submitAnswer(){
   if(!q||P.revealed)return;
   if(q.type==='mc'){if(!P.picked)return;ok=P.picked===q.answer;}
   else{if(!P.grid.trim())return;ok=equalAns(P.grid,q.answer);}
+  stopQTimer();
+  P.elapsedSec=Math.max(0,Math.floor((P.elapsedMs||0)/1000));
+  P.times.push(P.elapsedSec);
   P.revealed=true;P.ok=ok;P.answered++;if(ok)P.correctN++;
   var sk=getSk(P.skillId);bumpActivity();
+  sk.totalSec=(sk.totalSec||0)+P.elapsedSec;sk.timedCount=(sk.timedCount||0)+1;
   if(P.mode==='practice'){
     sk.attempts=(sk.attempts||0)+1;if(sk.stage==='new')sk.stage='practicing';
     if(ok){sk.correct=(sk.correct||0)+1;sk.streak=(sk.streak||0)+1;}else sk.streak=0;
@@ -1263,12 +1312,22 @@ function submitAnswer(){
 }
 function nextQ(){
   var P=prac;
+  stopQTimer();
   if(P.pendingDone){P.done=P.pendingDone;P.pendingDone=null;render();window.scrollTo(0,0);return;}
   if(P.mode==='preview'&&P.answered>=3){P.done='preview';render();window.scrollTo(0,0);return;}
   loadNext();window.scrollTo(0,0);
 }
 
 /* ------------------------------------------------------------------ boot */
+document.addEventListener('visibilitychange',function(){
+  if(ui.view!=='practice'||!prac||!prac.cur||prac.revealed||prac.done)return;
+  if(document.hidden){
+    if(prac.runStart){prac.elapsedMs=(prac.elapsedMs||0)+(Date.now()-prac.runStart);prac.runStart=null;}
+  }else if(!prac.runStart){
+    prac.runStart=Date.now();
+    tickQTimer();
+  }
+});
 document.getElementById('file').addEventListener('change',function(e){
   var f=e.target.files&&e.target.files[0];e.target.value='';
   if(f&&store.profile)pickFile(f);
