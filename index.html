@@ -793,7 +793,7 @@ function viewHome(){
 
 function answerPicker(field){
   var q=cap.q;
-  if(q.noChoices)return h('input',{type:'text',value:q[field],placeholder:'Type the number',oninput:function(e){q[field]=e.target.value;}});
+  if(q.noChoices)return h('input',{type:'text',inputmode:'text',autocomplete:'off',autocorrect:'off',autocapitalize:'off',spellcheck:'false',value:q[field],placeholder:'Type the number (e.g. -6 or 3/4)',oninput:function(e){q[field]=e.target.value;}});
   return h('div',{class:'chips'},['A','B','C','D'].map(function(L){
     return h('button',{type:'button',class:'chip sq','aria-pressed':q[field]===L?'true':'false',onclick:function(){q[field]=q[field]===L?'':L;render();}},L);
   }));
@@ -1017,8 +1017,27 @@ function viewPractice(){
   var st={picked:P.picked,answer:q.answer,revealed:P.revealed,onPick:function(L){if(!P.revealed){P.picked=L;render();}}};
   var checkBtn=null,body;
   if(q.type==='mc')body=h('div',{class:'choices'},q.choices.map(function(c){return choiceBtn(c,st);}));
-  else body=h('div',{class:'gridin'},h('input',{type:'text',inputmode:'decimal',autocomplete:'off','aria-label':'Your answer',placeholder:'Type your answer',value:P.grid,disabled:P.revealed,
-    oninput:function(e){P.grid=e.target.value;if(checkBtn)checkBtn.disabled=!P.grid.trim();},onkeydown:function(e){if(e.key==='Enter'&&!P.revealed&&P.grid.trim())submitAnswer();}}));
+  else{
+    var gridInp=h('input',{type:'text',inputmode:'text',enterkeyhint:'done',autocomplete:'off',autocorrect:'off',autocapitalize:'off',spellcheck:'false','aria-label':'Your answer',placeholder:'Type your answer (e.g. -6 or 3/4)',value:P.grid,disabled:P.revealed,
+      oninput:function(e){P.grid=e.target.value;if(checkBtn)checkBtn.disabled=!P.grid.trim();},onkeydown:function(e){if(e.key==='Enter'&&!P.revealed&&P.grid.trim())submitAnswer();}});
+    var insertNeg=function(){
+      if(P.revealed)return;
+      var v=gridInp.value.trim();
+      P.grid=v.charAt(0)==='-'?v.slice(1):'-'+v;
+      gridInp.value=P.grid;
+      if(checkBtn)checkBtn.disabled=!P.grid.trim();
+      gridInp.focus();
+    };
+    var insertSlash=function(){
+      if(P.revealed)return;
+      var v=gridInp.value;
+      if(v.indexOf('/')===-1){P.grid=v+'/';gridInp.value=P.grid;if(checkBtn)checkBtn.disabled=!P.grid.trim();}
+      gridInp.focus();
+    };
+    body=h('div',{class:'gridin'},gridInp,
+      !P.revealed?h('button',{type:'button',class:'chip sq','aria-label':'Toggle negative sign',onclick:insertNeg},'−'):null,
+      !P.revealed?h('button',{type:'button',class:'chip sq','aria-label':'Insert fraction slash',onclick:insertSlash},'/'):null);
+  }
   var after=null;
   if(P.revealed){
     var steps=h('ol',{class:'steps'},q.steps.map(function(s,j){return h('li',{class:'step'},h('span',{class:'n'},String(j+1)),h('p',null,fmt(s)));}));
