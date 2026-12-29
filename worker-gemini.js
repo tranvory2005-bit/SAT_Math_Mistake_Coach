@@ -41,23 +41,30 @@ export default {
     const model = env.MODEL || "gemini-3.5-flash-lite";
     const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`;
 
-    const r = await fetch(url, {
+    const payload = JSON.stringify({
+      contents: [{ role: "user", parts }],
+      generationConfig: {
+        // Keep generous room for longer JSON replies.
+        maxOutputTokens: 8192,
+        temperature: 0.3,
+        // Asks Gemini to reply with valid JSON, which the app expects.
+        responseMimeType: "application/json",
+      },
+    });
+    const fetchOpts = {
       method: "POST",
       headers: {
         "content-type": "application/json",
         "x-goog-api-key": env.GEMINI_API_KEY,
       },
-      body: JSON.stringify({
-        contents: [{ role: "user", parts }],
-        generationConfig: {
-          // Gemini counts its internal "thinking" toward this limit, so keep it generous.
-          maxOutputTokens: 8192,
-          temperature: 0.3,
-          // Asks Gemini to reply with valid JSON, which the app expects.
-          responseMimeType: "application/json",
-        },
-      }),
-    });
+      body: payload,
+    };
+
+    let r = await fetch(url, fetchOpts);
+    if (r.status === 503 || r.status === 500 || r.status === 504) {
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      r = await fetch(url, fetchOpts);
+    }
 
     if (r.status === 429) return json({ error: "rate_limited" }, 429);
     if (!r.ok) {

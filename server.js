@@ -102,18 +102,29 @@ app.post("/api/gemini", async (req, res) => {
   }
   input.push({ type: "text", text: prompt });
 
-  const ALLOWED_EFFORTS = new Set(["minimal", "low", "medium", "high"]);
-  const thinkingLevel = ALLOWED_EFFORTS.has(body.effort) ? body.effort : "low";
   const request = {
-    model: "gemini-helium",
+    model: "gemini-3.5-flash-lite",
     input,
     response_format: { type: "text", mime_type: "application/json" },
-    generation_config: { thinking_level: thinkingLevel },
+    generation_config: { thinking_level: "minimal" },
     store: false,
   };
 
+  const isTransientOrRate = (err) => {
+    const mapped = classifyGeminiError(err);
+    const code = Number(err?.status || err?.statusCode);
+    return mapped.status === 429 || code === 503;
+  };
+
   try {
-    const interaction = await ai.interactions.create(request);
+    let interaction;
+    try {
+      interaction = await ai.interactions.create(request);
+    } catch (firstErr) {
+      if (!isTransientOrRate(firstErr)) throw firstErr;
+      await new Promise((r) => setTimeout(r, 400));
+      interaction = await ai.interactions.create(request);
+    }
     const text = interaction.output_text || "";
     if (!text.trim()) {
       return res.status(502).json({ error: "empty_or_blocked" });

@@ -447,7 +447,8 @@ async function aiJson(prompt,o){
       var d=null;try{d=await r.json();}catch(e){}
       var retryable=(r.status===429||r.status===502||r.status===503||r.status===504||(d&&d.status===503));
       if(retryable&&attempt<maxTries-1){
-        await sleep((r.status===429?1800:1000)*(attempt+1)+Math.round(Math.random()*400),o.signal);
+        var baseMs=(r.status===429?900:350)*(attempt+1);
+        await sleep(baseMs+Math.round(Math.random()*200),o.signal);
         continue;
       }
       if(r.status===429)throw {code:'rate_limited'};
@@ -519,11 +520,18 @@ function promptExtract(){
   'Only set readable to false if there are NO readable math questions in the image.\n'+
   'Reply with only JSON: {"readable":true,"questions":[{"number":string|null,"question":string,"choices":[{"label":"A","text":string}],"figure":string|null,"studentAnswer":string|null,"key":string|null,"markedWrong":boolean}],"note":string|null}';
 }
-function promptSolve(q,known){
+function promptSolve(q,known,isOfficial){
+  var hint='';
+  if(known&&isOfficial){
+    hint='An answer key lists: '+known+'. Verify it mathematically first. If the math strictly proves a different answer, trust the math—NEVER invent or change numbers (like altering a product or sum) to match the key.';
+  }else if(known){
+    hint='A separate check suggested the answer might be: '+known+'. Do NOT assume it is correct—recompute every single arithmetic step from scratch and follow what the true math gives.';
+  }else{
+    hint='Solve it yourself step by step and check every single arithmetic operation carefully.';
+  }
   return 'You are an expert, patient SAT Math tutor (digital SAT). A student missed the question below.\n\n'+qBlock(q)+'\n\n'+
-  (q.myAnswer?'The student answered: '+q.myAnswer+'.':'The student’s answer is unknown.')+'\n'+
-  (known?'The official correct answer is: '+known+'. Use it and explain why it is correct.':'Solve it yourself step by step and check every single arithmetic operation carefully.')+'\n\n'+
-  'Important: Write out every multiplication, addition, subtraction, and division explicitly (do not skip steps). Explain for a student who is struggling: plain words, short sentences, about a 9th-grade reading level. One idea per step. Use the real numbers from the question and say why each step is done, not only what to do.\n'+MATH_STYLE+'\n\n'+
+  (q.myAnswer?'The student answered: '+q.myAnswer+'.':'The student’s answer is unknown.')+'\n'+hint+'\n\n'+
+  'Important: Write out every multiplication, addition, subtraction, and division explicitly (do not skip steps). Explain for a student who is struggling: plain words, short sentences, about a 9th-grade reading level. One idea per step. Use the real numbers from the question and say why each step is done, not only what to do. Keep "steps" clean and final—no "wait", backtracking, or self-contradictions.\n'+MATH_STYLE+'\n\n'+
   'Choose the single best skill id from this list:\n'+SKILL_LIST+'\n\n'+
   'Reply with only JSON in this exact key order (compute steps and check BEFORE writing answer):\n'+
   '{"steps":[{"title":"short action phrase","text":"1 to 3 sentences"}] with 3 to 6 steps,\n'+
@@ -561,39 +569,179 @@ function promptGen(skillId,diffs){
   'A student missed question(s) like these (for flavor only; do not copy them):\n'+seeds.map(function(m,i){return '--- Missed question '+(i+1)+' ---\n'+qBlock(m);}).join('\n')+'\n\n'+
   'Write '+diffs.length+' NEW questions on this same skill with these difficulty levels in order: '+diffs.join(', ')+' (1 easy, 2 medium, 3 hard, in the style of SAT modules).\n'+
   'Rules:\n- New numbers and new contexts. SAT-style wording.\n- Every question must be fully answerable from its text alone. If data is needed, put it in the question text (a small table can be written in text).\n'+
-  '- '+MATH_STYLE+'\n- Make exactly one answer correct. Write out "steps" and "check" carefully BEFORE writing "answer" or multiple-choice distractors.\n'+
-  '- Multiple choice has exactly 4 choices (A to D). Each wrong choice must be the result of a real, common student mistake (sign error, forgetting a step, mixing up terms, and so on) and gets a "trap": one sentence naming the mistake that leads to it. The correct choice has trap null.\n'+
-  '- About one question in three should be student-produced response: choices is an empty array and the answer is a single number (integer, decimal, or simple fraction).\n'+
-  '- "steps": 3 to 5 clear steps with every arithmetic operation written out explicitly.\n'+
-  'Reply with only a JSON array in this exact key order: [{"type":"mc" or "grid","difficulty":1,"question":"...","steps":["..."],"check":"plug answer back in to verify","choices":[{"label":"A","text":"...","trap":null}],"answer":"B" or "12"}]';
+  '- '+MATH_STYLE+'\n- UNIQUENESS: Exactly one answer may satisfy all conditions. For set/mean/median/mode/range problems, check repeating the min, max, and median; if two values fit, tighten the question or ask for the least/greatest possible value.\n- Write "steps", "check", and "uniqueCheck" BEFORE "choices" and "answer". Keep text crisp and brief.\n'+
+  '- Multiple choice: 4 choices (A to D). Wrong choices must contradict at least one condition and have a short "trap" (<10 words). Correct choice has trap null.\n'+
+  '- About 1 in 3 should be student-produced response: choices [] and a single numeric answer.\n'+
+  '- "steps": 2 to 4 brief steps with each arithmetic operation written explicitly.\n'+
+  'Reply with only a JSON array in this exact key order: [{"type":"mc" or "grid","difficulty":1,"question":"...","steps":["..."],"check":"plug answer back in","uniqueCheck":"1 short sentence ruling out other choices/edge cases","choices":[{"label":"A","text":"...","trap":null}],"answer":"B" or "12"}]';
 }
 function promptBatchVerify(items){
-  return 'Solve each of these SAT Math questions independently and carefully. Do not assume any answer. Write out every single arithmetic step (every multiplication, addition, subtraction, and division) explicitly—never skip mental math. Check each answer by plugging it back into the original question.\n\n'+
+  return 'Solve and audit each SAT Math question below independently. Keep text brief.\n'+
+  '1) Show each arithmetic step explicitly and plug your answer back in.\n'+
+  '2) Check for a second valid answer (for set/mean/median/mode/range problems, test repeating min, max, and median). For multiple choice, test whether any other choice letter also satisfies all conditions.\n'+
+  'Set "unique": false if more than one answer or choice works.\n\n'+
   items.map(function(q,i){return '### Question '+(i+1)+'\n'+qBlock({question:q.question,choices:q.choices});}).join('\n\n')+'\n\n'+
-  'Reply with only a JSON array in this exact key order, one entry per question: [{"id":1,"work":"show every arithmetic step explicitly","check":"plug your answer back into the question to confirm","answer":"B" (choice letter) or the number}]';
+  'Reply with only a JSON array in this exact key order: [{"id":1,"work":"brief explicit arithmetic","check":"plug back in","uniqueCheck":"1 short sentence testing other choices/edge cases","alsoValid":[],"unique":true,"answer":"B" or number}]';
+}
+
+/* safe pure-JS arithmetic parser (no eval) to catch LLM math typos like "136 - 91 = 47" */
+function evalArith(expr){
+  var s=String(expr||'').replace(/,/g,'').replace(/\s+/g,'');
+  if(!s||!/^[0-9.+\-*/^()]+$/.test(s))return null;
+  var i=0;
+  function parseExpr(){
+    var v=parseTerm();if(v==null)return null;
+    while(i<s.length&&(s[i]==='+'||s[i]==='-')){
+      var op=s[i++];var r=parseTerm();if(r==null)return null;
+      v=op==='+'?v+r:v-r;
+    }
+    return v;
+  }
+  function parseTerm(){
+    var v=parseUnary();if(v==null)return null;
+    while(i<s.length&&(s[i]==='*'||s[i]==='/')){
+      var op=s[i++];var r=parseUnary();if(r==null)return null;
+      if(op==='/'){if(r===0)return null;v=v/r;}else v=v*r;
+    }
+    return v;
+  }
+  function parsePow(){
+    var v=parseAtom();if(v==null)return null;
+    if(i<s.length&&s[i]==='^'){
+      i++;var r=parseUnaryPow();if(r==null||Math.abs(r)>12)return null;
+      v=Math.pow(v,r);
+    }
+    return v;
+  }
+  function parseUnaryPow(){
+    if(i<s.length&&s[i]==='-'){i++;var v=parseUnaryPow();return v==null?null:-v;}
+    if(i<s.length&&s[i]==='+'){i++;return parseUnaryPow();}
+    return parsePow();
+  }
+  function parseUnary(){
+    if(i<s.length&&s[i]==='-'){i++;var v=parseUnary();return v==null?null:-v;}
+    if(i<s.length&&s[i]==='+'){i++;return parseUnary();}
+    return parsePow();
+  }
+  function parseAtom(){
+    if(i<s.length&&s[i]==='('){
+      i++;var v=parseExpr();if(v==null||s[i]!==')')return null;i++;return v;
+    }
+    var m=s.slice(i).match(/^(?:\d+\.?\d*|\.\d+)/);
+    if(!m)return null;i+=m[0].length;return parseFloat(m[0]);
+  }
+  var out=parseExpr();
+  if(out==null||i!==s.length||!isFinite(out))return null;
+  return out;
+}
+function findMathErrors(text){
+  var s=clean(text||'').replace(/\*\*/g,'').replace(/[−–—]/g,'-').replace(/[×·]/g,'*').replace(/÷/g,'/').replace(/\$/g,'');
+  s=s.replace(/(\d)\s+(?:minus)\s+(-?\d)/gi,'$1 - $2')
+     .replace(/(\d)\s+(?:plus)\s+(-?\d)/gi,'$1 + $2')
+     .replace(/(\d)\s+(?:times|multiplied by)\s+(-?\d)/gi,'$1 * $2')
+     .replace(/(\d)\s+(?:divided by)\s+(-?\d)/gi,'$1 / $2')
+     .replace(/(\d)\s+(?:equals|is equal to)\s+(-?\d)/gi,'$1 = $2');
+  var errs=[];
+  var num='(?:\\d{1,3}(?:,\\d{3})+(?:\\.\\d+)?|\\d+(?:\\.\\d+)?)';
+  var lead='(?:-\\s*)?(?:\\(\\s*)*(?:-\\s*)?';
+  var re=new RegExp('('+lead+num+'(?:\\s*\\))*(?:\\s*[+\\-*/^]\\s*(?:\\(\\s*)*(?:-\\s*)?'+num+'(?:\\s*\\))*)*)\\s*=\\s*(-?'+num+'(?:\\s*\\/\\s*'+num+')?)','g'),m;
+  while((m=re.exec(s))){
+    var rawL=m[1].trim(),rawR=m[2].trim();
+    /* ignore if rhs continues with an operator (rewind so next link in chain is checked) */
+    var after=s.slice(re.lastIndex,re.lastIndex+6).replace(/^\s+/,'');
+    if(after&&/^[+\-*/^]/.test(after)){
+      re.lastIndex=m.index+m[0].length-rawR.length;
+      continue;
+    }
+    /* skip if immediately attached to an identifier/digit or preceded by variable+op or approximation words */
+    var before=s.slice(Math.max(0,m.index-20),m.index);
+    if(/[A-Za-z_]$/.test(before))continue;
+    if(/\d$/.test(before)&&/^\(/.test(rawL))continue;
+    if(/[A-Za-z_]\s*[+\-*/^]\s*$/.test(before))continue;
+    if(/\b(approx|about|around|roughly|round|≈)\b/i.test(before))continue;
+    /* require at least one binary operator on LHS */
+    if(!/[0-9)]\s*[+\-*/^]\s*[0-9(-]/.test(rawL))continue;
+    var lhs=rawL;
+    /* avoid implicit multiplication ambiguity like "2(3+4)" */
+    if(/\d\(|\)\d|\)\(/.test(lhs))continue;
+    var actual=evalArith(lhs),claimed=evalArith(rawR);
+    if(actual==null||claimed==null)continue;
+    var isInt=rawR.indexOf('.')===-1&&rawR.indexOf('/')===-1&&Math.abs(actual-Math.round(actual))<1e-9;
+    var tol=isInt?1e-6:Math.max(0.06,0.005*Math.abs(actual));
+    if(Math.abs(actual-claimed)>tol){
+      var fmtActual=Math.abs(actual-Math.round(actual))<1e-9?String(Math.round(actual)):String(Math.round(actual*10000)/10000);
+      errs.push({expr:lhs.replace(/\s+/g,' '),claimed:rawR,actual:fmtActual});
+    }
+  }
+  var subRe=new RegExp('\\bsubtract(?:ing)?\\s+(-?'+num+')\\s+from\\s+(-?'+num+')(?:,?\\s+(?:to get|gives|leaves|is|equals|=|which gives|which is))\\s+(-?'+num+')','gi'),sm;
+  while((sm=subRe.exec(s))){
+    var a=evalArith(sm[1]),b=evalArith(sm[2]),c=evalArith(sm[3]);
+    if(a==null||b==null||c==null)continue;
+    var diff=b-a,isIntS=sm[3].indexOf('.')===-1&&Math.abs(diff-Math.round(diff))<1e-9;
+    if(Math.abs(diff-c)>(isIntS?1e-6:Math.max(0.06,0.005*Math.abs(diff)))){
+      var fmtD=Math.abs(diff-Math.round(diff))<1e-9?String(Math.round(diff)):String(Math.round(diff*10000)/10000);
+      errs.push({expr:sm[2]+' - '+sm[1],claimed:sm[3],actual:fmtD});
+    }
+  }
+  return errs;
+}
+function mathErrSummary(errs){
+  if(!errs||!errs.length)return '';
+  var seen={},out=[];
+  for(var i=0;i<errs.length;i++){
+    var k=errs[i].expr+'='+errs[i].claimed;
+    if(seen[k])continue;seen[k]=1;
+    out.push(errs[i].expr+' = '+errs[i].actual+' (NOT '+errs[i].claimed+')');
+  }
+  return out.join('; ');
 }
 
 async function solveQuestion(q,signal,stage){
   var key=q.key?normAnswer(q.key,q.choices.length>0):null;
   stage(1);
-  var pair=await Promise.all([aiJson(promptSolve(q,key),{signal:signal,effort:'low'}),aiJson(promptVerify(q),{signal:signal,effort:'medium'})]);
+  var pair=await Promise.all([aiJson(promptSolve(q,key,!!key),{signal:signal,effort:'low'}),aiJson(promptVerify(q),{signal:signal,effort:'low'})]);
   var A=pair[0],B=pair[1];
   if(!A||!Array.isArray(A.steps)||!A.steps.length)throw {code:'invalid_json'};
   var hasC=q.choices.length>0;
-  var aAns=normAnswer(key||A.answer,hasC),bAns=normAnswer(B&&B.answer,hasC);
+  var aRawAns=normAnswer(A.answer,hasC),bAns=normAnswer(B&&B.answer,hasC);
+  var aAns=aRawAns||key;
+  var aErrs=findMathErrors(stepsText(A.steps)+' '+(A.check||'')+' '+(A.fastWay||''));
+  var bErrs=findMathErrors(((B&&B.work)||'')+' '+((B&&B.check)||''));
+  var allErrs=aErrs.concat(bErrs);
   var conf='verified',finalAns=aAns;
-  if(!equalAns(aAns,bAns)){
-    if(key){conf='conflict';}
-    else{
-      stage(2);
-      var C=await aiJson(promptAdjudicate(q,aAns,bAns,stepsText(A.steps)),{signal:signal,effort:'high'});
+  if(key&&!equalAns(aAns,key)&&!aErrs.length&&!bErrs.length){
+    conf='conflict';finalAns=equalAns(bAns,key)?key:aAns;
+  }else if(key&&equalAns(aAns,key)&&!equalAns(bAns,key)&&!allErrs.length){
+    conf='conflict';finalAns=key;
+  }else if(!equalAns(aAns,bAns)||allErrs.length>0){
+    stage(2);
+    var note=allErrs.length?('\n\nCALCULATOR CHECK — fix these exact arithmetic errors:\n'+mathErrSummary(allErrs)):'';
+    if(aErrs.length&&!bErrs.length&&bAns){
+      A=await aiJson(promptSolve(q,bAns,false)+note,{signal:signal,effort:'low'});
+      if(!A||!Array.isArray(A.steps)||!A.steps.length)throw {code:'invalid_json'};
+      finalAns=normAnswer(A.answer,hasC)||bAns;
+      conf=key&&!equalAns(finalAns,key)?'conflict':'resolved';
+    }else{
+      var C=await aiJson(promptAdjudicate(q,aAns,bAns,stepsText(A.steps))+note,{signal:signal,effort:'low'});
+      var cErrs=findMathErrors(((C&&C.work)||'')+' '+((C&&C.check)||''));
       var cAns=normAnswer(C&&C.answer,hasC);
-      if(equalAns(cAns,aAns)){conf='resolved';}
-      else if(equalAns(cAns,bAns)){
-        conf='resolved';finalAns=bAns;
-        A=await aiJson(promptSolve(q,bAns),{signal:signal,effort:'low'});
+      if(!key&&equalAns(cAns,aAns)&&!aErrs.length&&!cErrs.length){conf='resolved';finalAns=aAns;}
+      else if(cAns&&(equalAns(cAns,bAns)||!equalAns(cAns,aAns)||aErrs.length||cErrs.length)){
+        var fixNote=cErrs.length?('\n\nCALCULATOR CHECK — fix these exact arithmetic errors:\n'+mathErrSummary(allErrs.concat(cErrs))):note;
+        A=await aiJson(promptSolve(q,cAns,false)+fixNote,{signal:signal,effort:'low'});
         if(!A||!Array.isArray(A.steps)||!A.steps.length)throw {code:'invalid_json'};
-      }else{conf='unsure';}
+        finalAns=normAnswer(A.answer,hasC)||cAns;
+        conf=key&&!equalAns(finalAns,key)?'conflict':'resolved';
+      }else{conf='unsure';finalAns=cAns||aAns;}
+    }
+    var postErrs=findMathErrors(stepsText(A.steps)+' '+(A.check||'')+' '+(A.fastWay||''));
+    if(postErrs.length){
+      var fix2=await aiJson(promptSolve(q,null,false)+'\n\nCALCULATOR CHECK — fix these exact arithmetic errors:\n'+mathErrSummary(postErrs),{signal:signal,effort:'low'});
+      if(fix2&&Array.isArray(fix2.steps)&&fix2.steps.length){
+        A=fix2;
+        finalAns=normAnswer(A.answer,hasC)||finalAns;
+      }
+      if(findMathErrors(stepsText(A.steps)+' '+(A.check||'')+' '+(A.fastWay||'')).length)conf='unsure';
     }
   }
   var skill=SKILL_BY_ID[A.skill]?A.skill:'equiv-expr';
@@ -615,21 +763,35 @@ function cleanQ(it){
   if(hasC&&!/^[A-D]$/.test(answer))return null;
   if(!hasC&&parseNum(answer)==null)return null;
   var steps=(Array.isArray(it.steps)?it.steps:[]).slice(0,5).map(function(s){return clean(typeof s==='string'?s:(s&&s.text)||'');}).filter(Boolean);
-  return {id:uid(),type:type,difficulty:clamp(it.difficulty,1,3),question:clean(it.question),choices:choices,answer:answer,steps:steps};
+  var check=it.check?clean(it.check):'';
+  var uniqueCheck=it.uniqueCheck?clean(it.uniqueCheck):'';
+  return {id:uid(),type:type,difficulty:clamp(it.difficulty,1,3),question:clean(it.question),choices:choices,answer:answer,steps:steps,check:check,uniqueCheck:uniqueCheck};
 }
 async function makeQuestions(skillId,diffs,signal){
   var items=await aiJson(promptGen(skillId,diffs),{signal:signal,effort:'low'});
   var list=Array.isArray(items)?items:((items&&items.questions)||[]);
   var arr=list.map(cleanQ).filter(Boolean);
-  if(arr.length<2)throw {code:'unverified'};
-  var ver=await aiJson(promptBatchVerify(arr),{signal:signal,effort:'medium'});
+  if(arr.length<1)throw {code:'unverified'};
+  var ver=await aiJson(promptBatchVerify(arr),{signal:signal,effort:'low'});
   var vl=Array.isArray(ver)?ver:((ver&&ver.answers)||[]);
   var good=arr.filter(function(q,i){
     var v=null;for(var j=0;j<vl.length;j++){if(Number(vl[j]&&vl[j].id)===i+1){v=vl[j];break;}}
-    return v&&equalAns(normAnswer(v.answer,q.type==='mc'),q.answer);
+    var isMc=q.type==='mc';
+    if(!v||!equalAns(normAnswer(v.answer,isMc),q.answer))return false;
+    if(v.unique===false)return false;
+    if(Array.isArray(v.alsoValid)){
+      for(var k=0;k<v.alsoValid.length;k++){
+        var alt=normAnswer(String(v.alsoValid[k]==null?'':v.alsoValid[k]),isMc);
+        if(!alt)continue;
+        if(isMc&&/^[A-D]$/.test(alt)&&alt!==q.answer)return false;
+        if(!isMc&&parseNum(alt)!=null&&!equalAns(alt,q.answer))return false;
+      }
+    }
+    var errs=findMathErrors(q.steps.join(' ')+' '+(q.check||'')+' '+(q.uniqueCheck||'')+' '+(v.work||'')+' '+(v.check||'')+' '+(v.uniqueCheck||''));
+    return errs.length===0;
   });
-  if(good.length<2)throw {code:'unverified'};
-  good.forEach(function(q){q.skill=skillId;});
+  if(good.length<1)throw {code:'unverified'};
+  good.forEach(function(q){q.skill=skillId;delete q.check;delete q.uniqueCheck;});
   return good;
 }
 
@@ -1150,10 +1312,10 @@ function drawScaled(img,max){
 }
 async function prepImage(file){
   var img=await loadImage(file);
-  var big=drawScaled(img,1600);
-  var blob=await new Promise(function(r){big.toBlob(r,'image/jpeg',0.85);});
+  var big=drawScaled(img,1280);
+  var blob=await new Promise(function(r){big.toBlob(r,'image/jpeg',0.78);});
   if(!blob)throw new Error('blob');
-  return {blob:blob,preview:drawScaled(img,900).toDataURL('image/jpeg',0.8),thumb:drawScaled(img,200).toDataURL('image/jpeg',0.6)};
+  return {blob:blob,preview:drawScaled(img,900).toDataURL('image/jpeg',0.78),thumb:drawScaled(img,200).toDataURL('image/jpeg',0.6)};
 }
 async function pickFile(file){
   if(!file)return;
@@ -1261,22 +1423,37 @@ function startPractice(skillId){
   go('practice');
   loadNext();
 }
+var prefetchingSkill={};
+function prefetchBank(skillId){
+  var sk=getSk(skillId);
+  if(prefetchingSkill[skillId]||((sk.bank||[]).length>=2))return;
+  prefetchingSkill[skillId]=true;
+  var base=sk.base||2;
+  makeQuestions(skillId,[base,Math.min(3,base+1)],null).then(function(qs){
+    sk.bank=(sk.bank||[]).concat(qs);save();
+  }).catch(function(){}).then(function(){delete prefetchingSkill[skillId];});
+}
 async function loadNext(){
   var P=prac,sk=getSk(P.skillId);
   stopQTimer();
   P.picked=null;P.grid='';P.revealed=false;P.ok=null;P.error=null;P.elapsedMs=0;P.runStart=null;P.elapsedSec=0;
-  if(sk.bank&&sk.bank.length){P.cur=sk.bank.shift();save();render();startQTimer();return;}
+  if(sk.bank&&sk.bank.length){
+    P.cur=sk.bank.shift();save();render();startQTimer();
+    prefetchBank(P.skillId);
+    return;
+  }
   P.cur=null;P.loading=true;render();
   var ctl=newCtl(),nav=ui.nav;
   try{
     var base=sk.base||2;
-    var qs=await makeQuestions(P.skillId,[base,base,Math.min(3,base+1),base],ctl.signal);
+    var qs=await makeQuestions(P.skillId,[base,base],ctl.signal);
     sk.bank=(sk.bank||[]).concat(qs);
     P.cur=sk.bank.shift();save();
     if(nav!==ui.nav)return;
     P.loading=false;
     render();
     startQTimer();
+    prefetchBank(P.skillId);
     return;
   }catch(e){
     if(nav!==ui.nav||(e&&e.code==='cancelled'))return;
