@@ -522,25 +522,26 @@ function promptExtract(){
 function promptSolve(q,known){
   return 'You are an expert, patient SAT Math tutor (digital SAT). A student missed the question below.\n\n'+qBlock(q)+'\n\n'+
   (q.myAnswer?'The student answered: '+q.myAnswer+'.':'The student’s answer is unknown.')+'\n'+
-  (known?'The official correct answer is: '+known+'. Use it and explain why it is correct.':'Solve it yourself and check your arithmetic twice.')+'\n\n'+
-  'Explain for a student who is struggling: plain words, short sentences, about a 9th-grade reading level. One idea per step. Use the real numbers from the question and say why each step is done, not only what to do.\n'+MATH_STYLE+'\n\n'+
+  (known?'The official correct answer is: '+known+'. Use it and explain why it is correct.':'Solve it yourself step by step and check every single arithmetic operation carefully.')+'\n\n'+
+  'Important: Write out every multiplication, addition, subtraction, and division explicitly (do not skip steps). Explain for a student who is struggling: plain words, short sentences, about a 9th-grade reading level. One idea per step. Use the real numbers from the question and say why each step is done, not only what to do.\n'+MATH_STYLE+'\n\n'+
   'Choose the single best skill id from this list:\n'+SKILL_LIST+'\n\n'+
-  'Reply with only JSON in this shape:\n'+
-  '{"answer":"B" (the choice letter) or the number for a student-produced response,\n'+
+  'Reply with only JSON in this exact key order (compute steps and check BEFORE writing answer):\n'+
+  '{"steps":[{"title":"short action phrase","text":"1 to 3 sentences"}] with 3 to 6 steps,\n'+
+  ' "check":"plug your final answer back into every condition of the question and verify the arithmetic explicitly",\n'+
+  ' "answer":"B" (the choice letter) or the number for a student-produced response,\n'+
   ' "skill":"<skill id>",\n'+
   ' "difficulty":1, 2 or 3 (SAT module difficulty: 1 easy, 2 medium, 3 hard),\n'+
-  ' "steps":[{"title":"short action phrase","text":"1 to 3 sentences"}] with 3 to 6 steps,\n'+
   ' "fastWay":"the quickest test-day method in 1 or 2 sentences (backsolving, Desmos, elimination, estimating), or null if the normal method is already fastest",\n'+
   ' "likelyMistake":"one sentence on the most likely reason the student’s answer was wrong, or null if their answer is unknown or correct"}';
 }
 function promptVerify(q){
-  return 'Solve this SAT Math question yourself, independently and carefully. Check your arithmetic twice.\n\n'+qBlock({question:q.question,figure:q.figure,choices:q.choices})+'\n\n'+
-  'Reply with only JSON: {"work":"your working in under 120 words","answer":"B" (the choice letter) or the number for a student-produced response}';
+  return 'Solve this SAT Math question yourself, independently and carefully. Write out every single arithmetic step (every multiplication, addition, subtraction, and division) explicitly—never skip mental math. Check your final answer by plugging it back into every condition of the question.\n\n'+qBlock({question:q.question,figure:q.figure,choices:q.choices})+'\n\n'+
+  'Reply with only JSON in this exact key order:\n{"work":"show every arithmetic step explicitly","check":"plug your answer back into the question to confirm every number matches","answer":"B" (the choice letter) or the number for a student-produced response}';
 }
 function promptAdjudicate(q,a,b,steps){
-  return 'Two independent solvers disagree on this SAT Math question. Solve it carefully from scratch, test each candidate answer against the question, and decide which is right (or give a different answer if both are wrong).\n\n'+
+  return 'Two independent solvers disagree on this SAT Math question. Do NOT trust either answer. Solve it completely from scratch, writing out every single multiplication, addition, subtraction, and division explicitly. Then test candidate A, candidate B, and your own answer against every sentence of the question to see which one actually works.\n\n'+
   qBlock({question:q.question,figure:q.figure,choices:q.choices})+'\n\nSolver 1 answer: '+a+'\nSolver 1 steps: '+steps+'\nSolver 2 answer: '+b+'\n\n'+
-  'Reply with only JSON: {"answer":"B" or the number,"reason":"one sentence"}';
+  'Reply with only JSON in this exact key order:\n{"work":"full scratch calculation with every arithmetic operation shown","check":"test '+a+', '+b+', and your result against every condition in the question","answer":"B" or the number,"reason":"one sentence"}';
 }
 function stepsText(steps){return (steps||[]).map(function(s,i){return (i+1)+'. '+s.title+': '+s.text;}).join(' ');}
 function promptMore(m,level){
@@ -560,22 +561,22 @@ function promptGen(skillId,diffs){
   'A student missed question(s) like these (for flavor only; do not copy them):\n'+seeds.map(function(m,i){return '--- Missed question '+(i+1)+' ---\n'+qBlock(m);}).join('\n')+'\n\n'+
   'Write '+diffs.length+' NEW questions on this same skill with these difficulty levels in order: '+diffs.join(', ')+' (1 easy, 2 medium, 3 hard, in the style of SAT modules).\n'+
   'Rules:\n- New numbers and new contexts. SAT-style wording.\n- Every question must be fully answerable from its text alone. If data is needed, put it in the question text (a small table can be written in text).\n'+
-  '- '+MATH_STYLE+'\n- Make exactly one answer correct.\n'+
+  '- '+MATH_STYLE+'\n- Make exactly one answer correct. Write out "steps" and "check" carefully BEFORE writing "answer" or multiple-choice distractors.\n'+
   '- Multiple choice has exactly 4 choices (A to D). Each wrong choice must be the result of a real, common student mistake (sign error, forgetting a step, mixing up terms, and so on) and gets a "trap": one sentence naming the mistake that leads to it. The correct choice has trap null.\n'+
   '- About one question in three should be student-produced response: choices is an empty array and the answer is a single number (integer, decimal, or simple fraction).\n'+
-  '- "steps": at most 4 short steps that solve it in plain words.\n'+
-  'Reply with only a JSON array: [{"type":"mc" or "grid","difficulty":1,"question":"...","choices":[{"label":"A","text":"...","trap":null}],"answer":"B" or "12","steps":["..."]}]';
+  '- "steps": 3 to 5 clear steps with every arithmetic operation written out explicitly.\n'+
+  'Reply with only a JSON array in this exact key order: [{"type":"mc" or "grid","difficulty":1,"question":"...","steps":["..."],"check":"plug answer back in to verify","choices":[{"label":"A","text":"...","trap":null}],"answer":"B" or "12"}]';
 }
 function promptBatchVerify(items){
-  return 'Solve each of these SAT Math questions independently and carefully. Check your arithmetic twice. Do not assume any answer.\n\n'+
+  return 'Solve each of these SAT Math questions independently and carefully. Do not assume any answer. Write out every single arithmetic step (every multiplication, addition, subtraction, and division) explicitly—never skip mental math. Check each answer by plugging it back into the original question.\n\n'+
   items.map(function(q,i){return '### Question '+(i+1)+'\n'+qBlock({question:q.question,choices:q.choices});}).join('\n\n')+'\n\n'+
-  'Reply with only a JSON array, one entry per question in order: [{"id":1,"work":"under 40 words","answer":"B" (choice letter) or the number}]';
+  'Reply with only a JSON array in this exact key order, one entry per question: [{"id":1,"work":"show every arithmetic step explicitly","check":"plug your answer back into the question to confirm","answer":"B" (choice letter) or the number}]';
 }
 
 async function solveQuestion(q,signal,stage){
   var key=q.key?normAnswer(q.key,q.choices.length>0):null;
   stage(1);
-  var pair=await Promise.all([aiJson(promptSolve(q,key),{signal:signal,effort:'low'}),aiJson(promptVerify(q),{signal:signal,effort:'low'})]);
+  var pair=await Promise.all([aiJson(promptSolve(q,key),{signal:signal,effort:'low'}),aiJson(promptVerify(q),{signal:signal,effort:'medium'})]);
   var A=pair[0],B=pair[1];
   if(!A||!Array.isArray(A.steps)||!A.steps.length)throw {code:'invalid_json'};
   var hasC=q.choices.length>0;
@@ -585,7 +586,7 @@ async function solveQuestion(q,signal,stage){
     if(key){conf='conflict';}
     else{
       stage(2);
-      var C=await aiJson(promptAdjudicate(q,aAns,bAns,stepsText(A.steps)),{signal:signal,effort:'medium'});
+      var C=await aiJson(promptAdjudicate(q,aAns,bAns,stepsText(A.steps)),{signal:signal,effort:'high'});
       var cAns=normAnswer(C&&C.answer,hasC);
       if(equalAns(cAns,aAns)){conf='resolved';}
       else if(equalAns(cAns,bAns)){
@@ -621,7 +622,7 @@ async function makeQuestions(skillId,diffs,signal){
   var list=Array.isArray(items)?items:((items&&items.questions)||[]);
   var arr=list.map(cleanQ).filter(Boolean);
   if(arr.length<2)throw {code:'unverified'};
-  var ver=await aiJson(promptBatchVerify(arr),{signal:signal,effort:'low'});
+  var ver=await aiJson(promptBatchVerify(arr),{signal:signal,effort:'medium'});
   var vl=Array.isArray(ver)?ver:((ver&&ver.answers)||[]);
   var good=arr.filter(function(q,i){
     var v=null;for(var j=0;j<vl.length;j++){if(Number(vl[j]&&vl[j].id)===i+1){v=vl[j];break;}}
